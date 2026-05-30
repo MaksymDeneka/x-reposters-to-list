@@ -1,0 +1,26 @@
+# ─── SECRETS — never commit (live X session cookies, account tokens, proxy creds)
+.env
+cookies.json
+accounts.json
+proxies.txt
+*.cookies
+*secret*
+*token*
+
+# ─── Private runtime state & data artifacts (operational, not code)
+output/
+build_state.json
+resume_state.json
+rebuild_state.json
+*.log
+
+# ─── Python / venv
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# ─── OS / editor
+.DS_Store
+Thumbs.db

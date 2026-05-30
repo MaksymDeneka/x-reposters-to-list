@@ -1,0 +1,14 @@
+# twikit supplies the GraphQL request specs (endpoint IDs + feature flags) and
+# the transaction-id crypto. `pip install -U twikit` keeps those fresh. We talk
+# to X through our own client (xclient.py) because twikit's high-level methods
+# are broken against live x.com - see xclient.py.
+twikit==2.3.3
+
+# HTTP with Chrome TLS/JA3 impersonation (the real transport for every request).
+curl_cffi>=0.7
+
+# Used directly by xclient.py (homepage parsing for the transaction id).
+beautifulsoup4>=4.12
+lxml>=5.0
+
+python-dotenv>=1.0

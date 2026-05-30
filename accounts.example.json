@@ -1,0 +1,8 @@
+{
+  "_comment": "Copy to accounts.json (git-ignored) and fill in real values. One entry per X account. token=auth_token cookie, ct0=ct0 cookie (both from F12 -> Application -> Cookies -> x.com while logged in). proxy_index = 0-based line in proxies.txt to pin this account to (1 proxy per account); use null to egress from your local/real IP.",
+  "accounts": [
+    {"id": "acct1", "token": "AUTH_TOKEN_COOKIE_FOR_ACCT1", "ct0": "CT0_COOKIE_FOR_ACCT1", "proxy_index": 0},
+    {"id": "acct2", "token": "AUTH_TOKEN_COOKIE_FOR_ACCT2", "ct0": "CT0_COOKIE_FOR_ACCT2", "proxy_index": 1},
+    {"id": "local", "token": "AUTH_TOKEN_COOKIE_FOR_LOCAL", "ct0": "CT0_COOKIE_FOR_LOCAL", "proxy_index": null}
+  ]
+}

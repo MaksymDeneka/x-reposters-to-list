@@ -1,0 +1,7 @@
+# Copy to proxies.txt (git-ignored). One proxy per line: host:port:user:pass
+# Each line is referenced by 0-based index from accounts.json "proxy_index".
+# Residential / mobile proxies are far less detectable than datacenter ones,
+# and each account should keep a stable, geo-matched IP.
+gw.example-proxy.com:10001:USERNAME:PASSWORD
+gw.example-proxy.com:10002:USERNAME:PASSWORD
+gw.example-proxy.com:10003:USERNAME:PASSWORD
