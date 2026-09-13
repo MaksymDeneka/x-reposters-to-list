@@ -13,6 +13,15 @@ build_state.json
 resume_state.json
 rebuild_state.json
 *.log
+# Local run inputs/outputs — tweet target lists, verification reports
+targets-*.txt
+targets.txt
+verify_*.txt
+settle_*.txt
+added_before_throttle.txt
+accounts_health.txt
+*.bak
+prev_cluster_backup_*/
 
 # ─── Python / venv
 .venv/

@@ -24,6 +24,7 @@ import glob
 import json
 import os
 import sys
+from collections import Counter
 from datetime import datetime
 
 import main as mainmod
@@ -66,7 +67,18 @@ async def ensure_csv(client, tweet_id, count):
     if path:
         return path
     print(f"    [fetch] reposters for {tweet_id} ...")
-    reposters = await client.get_retweeters(tweet_id, max_users=1000, page_delay=1.5)
+    # Reads are idempotent, so a transient X-side error (e.g. HTTP 503) is safe
+    # to retry — unlike a mutation. Retry a few times before giving up.
+    reposters = None
+    for attempt in range(3):
+        try:
+            reposters = await client.get_retweeters(tweet_id, max_users=1000, page_delay=1.5)
+            break
+        except XError as e:
+            if attempt == 2:
+                raise
+            print(f"      ! fetch attempt {attempt + 1} failed ({str(e)[:40]}); retrying")
+            await asyncio.sleep(5 * (attempt + 1))
     ranked = sorted(reposters, key=lambda u: u.get("followers_count", 0), reverse=True)
     path = os.path.join("output",
                         f"reposters_{tweet_id}_{datetime.now():%Y%m%d_%H%M%S}.csv")
@@ -89,33 +101,41 @@ async def build_one(client, tweet_id, handle, count, delay, state):
             if CANT_CREATE in str(e).lower():
                 return "cant_create"
             raise
-        rec["account"] = client._label
+        rec["account"] = client.label
         save_state(state)
         print(f"    [list] created {rec['list_id']}")
 
     lid = rec["list_id"]
-    members = ranked_from_csv(await ensure_csv(client, tweet_id, count))
-    desired, backfill = members[:count], members[count:count + BACKFILL_WINDOW]
-    current = {u["id"] for u in await client.get_list_members(lid, max_users=100)}
-    target_mc = min(count, len(desired))
+    # Wrap the whole fill in a guard: a transient read error (fetch / get_list /
+    # get_list_members hitting e.g. HTTP 503) must NOT crash the whole batch.
+    # Return "error" so main() can move on and a later resume retries this target
+    # (it's idempotent — the list already exists and member adds are deduped).
+    try:
+        members = ranked_from_csv(await ensure_csv(client, tweet_id, count))
+        desired, backfill = members[:count], members[count:count + BACKFILL_WINDOW]
+        current = {u["id"] for u in await client.get_list_members(lid, max_users=100)}
+        target_mc = min(count, len(desired))
 
-    for uid, h in [m for m in desired if m[0] not in current] + backfill:
-        mc = (await client.get_list(lid)).get("member_count") or 0
-        if mc >= target_mc:
-            break
-        if not uid or uid in current:
-            continue
-        try:
-            await client.add_list_member(lid, uid)
-            current.add(uid)
-            print(f"      + @{h}")
-        except XError as e:
-            if THROTTLE in str(e).lower():
-                return "throttled"
-            print(f"      ! @{h}: {str(e)[:50]}")
-        await asyncio.sleep(delay)
+        for uid, h in [m for m in desired if m[0] not in current] + backfill:
+            mc = (await client.get_list(lid)).get("member_count") or 0
+            if mc >= target_mc:
+                break
+            if not uid or uid in current:
+                continue
+            try:
+                await client.add_list_member(lid, uid)
+                current.add(uid)
+                print(f"      + @{h}")
+            except XError as e:
+                if THROTTLE in str(e).lower():
+                    return "throttled"
+                print(f"      ! @{h}: {str(e)[:50]}")
+            await asyncio.sleep(delay)
 
-    final = (await client.get_list(lid)).get("member_count")
+        final = (await client.get_list(lid)).get("member_count")
+    except XError as e:
+        print(f"    ! fill error on {lid}: {str(e)[:70]} (will retry on resume)")
+        return "error"
     rec["count"] = final
     rec["done"] = isinstance(final, int) and final >= target_mc
     save_state(state)
@@ -152,9 +172,8 @@ async def main():
     if not usable:
         sys.exit("no usable accounts")
 
-    # round-robin targets over usable accounts; an account that throttles or
-    # can't create lists is retired for the rest of the run.
-    ai = 0
+    # Distribute targets over usable accounts (least-loaded first); an account
+    # that throttles or can't create lists is retired for the rest of the run.
     retired = set()
     try:
         for url in targets:
@@ -167,12 +186,37 @@ async def main():
                 print(f"[skip] @{handle or tweet_id}: already done -> {rec['list_id']}")
                 continue
 
+            # RESUME-SAFE OWNERSHIP: if a list already exists for this target, only
+            # its OWNER can add members. Pin it to that account instead of letting
+            # the round-robin hand it to a different (non-owner) account.
+            pinned = rec.get("account") if rec.get("list_id") else None
             placed = False
+            if pinned:
+                if pinned in clients and pinned not in retired:
+                    print(f"\n== @{handle or tweet_id} on {pinned} (resume: owns {rec['list_id']}) ==")
+                    status = await build_one(clients[pinned], tweet_id, handle,
+                                             count, delay, state)
+                    if status in ("done", "incomplete"):
+                        placed = True
+                    elif status == "throttled":
+                        print(f"[retire] {pinned} throttled; its list must wait for cooldown")
+                        retired.add(pinned)
+                    else:
+                        print(f"[defer] @{handle or tweet_id}: {status} on owner {pinned}; re-run to retry")
+                else:
+                    print(f"[defer] @{handle or tweet_id}: owner {pinned} unavailable; re-run to retry")
+                continue  # never round-robin an already-owned list to another account
+
             for _ in range(len(usable)):
-                aid = usable[ai % len(usable)]
-                ai += 1
-                if aid in retired:
-                    continue
+                # Pick the LEAST-LOADED usable account (lists it already owns,
+                # per persisted state). Keeps ~1 list/account and survives resume:
+                # accounts that finished earlier targets are naturally skipped.
+                load = Counter(r.get("account") for r in state["lists"].values()
+                               if r.get("account"))
+                candidates = [a for a in usable if a not in retired]
+                if not candidates:
+                    break
+                aid = min(candidates, key=lambda a: load.get(a, 0))
                 print(f"\n== @{handle or tweet_id} on {aid} ==")
                 status = await build_one(clients[aid], tweet_id, handle,
                                          count, delay, state)
@@ -185,6 +229,12 @@ async def main():
                 elif status == "cant_create":
                     print(f"[retire] {aid} cannot create lists; trying another")
                     retired.add(aid)
+                elif status == "error":
+                    # A list may have been created before the error (id is now in
+                    # state). Don't try another account — that would create a
+                    # duplicate. Leave it for the owner-pinned path on resume.
+                    print(f"[defer] @{handle or tweet_id}: transient error; re-run to retry")
+                    break
             if not placed:
                 print(f"[stop] no usable account left for @{handle or tweet_id}")
                 if len(retired) >= len(usable):
